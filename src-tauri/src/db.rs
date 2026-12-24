@@ -57,7 +57,7 @@ pub struct NoteRecord {
     pub deleted: bool,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BackupData {
     pub notes: Vec<NoteRecord>,
     pub folders: Vec<Folder>,
@@ -105,6 +105,10 @@ impl Database {
                      note_id TEXT NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
                      tag_id TEXT NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
                      PRIMARY KEY (note_id, tag_id)
+                 );
+                 CREATE TABLE IF NOT EXISTS app_settings (
+                     key TEXT PRIMARY KEY,
+                     value TEXT NOT NULL
                  );
                  CREATE INDEX IF NOT EXISTS notes_list_index
                      ON notes(deleted, pinned, modified_at);
@@ -385,14 +389,46 @@ impl Database {
         decrypt_body(ciphertext, salt, nonce, &password)
     }
 
-    pub fn export_data(&self) -> Result<String, String> {
+    pub fn app_pin_hash(&self) -> Result<Option<String>, String> {
         let connection = self.connection()?;
-        let backup = BackupData {
+        connection
+            .query_row(
+                "SELECT value FROM app_settings WHERE key = 'app_pin_hash'",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(|error| format!("could not read app lock settings: {error}"))
+    }
+
+    pub fn save_app_pin_hash(&self, hash: Option<String>) -> Result<(), String> {
+        let connection = self.connection()?;
+        match hash {
+            Some(hash) => connection
+                .execute(
+                    "INSERT OR REPLACE INTO app_settings (key, value) VALUES ('app_pin_hash', ?1)",
+                    [hash],
+                )
+                .map_err(|error| format!("could not save app lock settings: {error}"))?,
+            None => connection
+                .execute("DELETE FROM app_settings WHERE key = 'app_pin_hash'", [])
+                .map_err(|error| format!("could not clear app lock settings: {error}"))?,
+        };
+        Ok(())
+    }
+
+    pub fn backup(&self) -> Result<BackupData, String> {
+        let connection = self.connection()?;
+        Ok(BackupData {
             notes: load_records(&connection, None)?,
             folders: load_folders(&connection)?,
             tags: load_tags(&connection)?,
             note_tags: load_note_tags(&connection)?,
-        };
+        })
+    }
+
+    pub fn export_data(&self) -> Result<String, String> {
+        let backup = self.backup()?;
         serde_json::to_string_pretty(&backup)
             .map_err(|error| format!("could not export notes: {error}"))
     }
@@ -400,6 +436,10 @@ impl Database {
     pub fn import_data(&self, data: String) -> Result<(), String> {
         let backup: BackupData = serde_json::from_str(&data)
             .map_err(|error| format!("invalid notes backup: {error}"))?;
+        self.import_backup(&backup)
+    }
+
+    pub fn import_backup(&self, backup: &BackupData) -> Result<(), String> {
         let mut connection = self.connection()?;
         let transaction = connection
             .transaction()

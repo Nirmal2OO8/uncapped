@@ -1,7 +1,9 @@
 mod crypto;
 mod db;
+mod sync;
 
 use db::{Database, Folder, Note};
+use sync::{SyncReport, SyncState, WebDAVSettings};
 use tauri::Manager;
 
 #[tauri::command]
@@ -116,6 +118,58 @@ fn import_data(database: tauri::State<'_, Database>, data: String) -> Result<(),
     database.import_data(data)
 }
 
+#[tauri::command]
+fn app_lock_enabled(database: tauri::State<'_, Database>) -> Result<bool, String> {
+    Ok(database.app_pin_hash()?.is_some())
+}
+
+#[tauri::command]
+fn enable_app_lock(database: tauri::State<'_, Database>, pin: String) -> Result<(), String> {
+    if database.app_pin_hash()?.is_some() {
+        return Err("app lock is already enabled".to_string());
+    }
+    let hash = crypto::hash_app_pin(&pin)?;
+    database.save_app_pin_hash(Some(hash))
+}
+
+#[tauri::command]
+fn disable_app_lock(database: tauri::State<'_, Database>, pin: String) -> Result<(), String> {
+    let hash = database
+        .app_pin_hash()?
+        .ok_or_else(|| "app lock is not enabled".to_string())?;
+    crypto::verify_app_pin(&pin, &hash)?;
+    database.save_app_pin_hash(None)
+}
+
+#[tauri::command]
+fn unlock_app(database: tauri::State<'_, Database>, pin: String) -> Result<(), String> {
+    let hash = database
+        .app_pin_hash()?
+        .ok_or_else(|| "app lock is not enabled".to_string())?;
+    crypto::verify_app_pin(&pin, &hash)
+}
+
+#[tauri::command]
+fn get_sync_settings(sync_state: tauri::State<'_, SyncState>) -> Result<WebDAVSettings, String> {
+    sync_state.settings()
+}
+
+#[tauri::command]
+fn set_sync_settings(
+    sync_state: tauri::State<'_, SyncState>,
+    settings: WebDAVSettings,
+) -> Result<(), String> {
+    sync_state.set_settings(settings)
+}
+
+#[tauri::command]
+fn sync_now(
+    database: tauri::State<'_, Database>,
+    sync_state: tauri::State<'_, SyncState>,
+) -> Result<SyncReport, String> {
+    sync::synchronize(&database, &sync_state)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -124,7 +178,9 @@ pub fn run() {
             std::fs::create_dir_all(&data_dir)?;
             let database =
                 Database::connect(&data_dir.join("notes.db")).map_err(std::io::Error::other)?;
+            let sync_state = SyncState::load(&data_dir).map_err(std::io::Error::other)?;
             app.manage(database);
+            app.manage(sync_state);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -142,6 +198,13 @@ pub fn run() {
             unlock_note,
             export_data,
             import_data,
+            app_lock_enabled,
+            enable_app_lock,
+            disable_app_lock,
+            unlock_app,
+            get_sync_settings,
+            set_sync_settings,
+            sync_now,
         ])
         .run(tauri::generate_context!())
         .expect("error while running uncapped notes");

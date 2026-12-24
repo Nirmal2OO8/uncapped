@@ -2,7 +2,12 @@ use aes_gcm::{
     aead::{Aead, KeyInit},
     Aes256Gcm, Nonce,
 };
-use argon2::{Algorithm, Argon2, Params, Version};
+use argon2::{
+    password_hash::{
+        rand_core::OsRng as HashOsRng, PasswordHash, PasswordHasher, PasswordVerifier, SaltString,
+    },
+    Algorithm, Argon2, Params, Version,
+};
 use rand::{rngs::OsRng, RngCore};
 
 pub struct EncryptedBody {
@@ -53,7 +58,7 @@ pub fn decrypt_body(
         return Err("invalid encryption metadata".to_string());
     }
 
-    let key = derive_key(password, &salt)?;
+    let key = derive_key(password, salt)?;
     let cipher = Aes256Gcm::new_from_slice(&key)
         .map_err(|_| "could not initialize note decryption".to_string())?;
     let plaintext = cipher
@@ -61,6 +66,24 @@ pub fn decrypt_body(
         .map_err(|_| "incorrect password or corrupted encrypted data".to_string())?;
 
     String::from_utf8(plaintext).map_err(|_| "decrypted note is not valid UTF-8".to_string())
+}
+
+pub fn hash_app_pin(pin: &str) -> Result<String, String> {
+    if pin.len() < 4 || !pin.chars().all(|character| character.is_ascii_digit()) {
+        return Err("app PIN must contain at least 4 digits".to_string());
+    }
+    let salt = SaltString::generate(&mut HashOsRng);
+    let hash = Argon2::default()
+        .hash_password(pin.as_bytes(), &salt)
+        .map_err(|error| format!("could not hash app PIN: {error}"))?;
+    Ok(hash.to_string())
+}
+
+pub fn verify_app_pin(pin: &str, hash: &str) -> Result<(), String> {
+    let parsed = PasswordHash::new(hash).map_err(|_| "stored app PIN is invalid".to_string())?;
+    Argon2::default()
+        .verify_password(pin.as_bytes(), &parsed)
+        .map_err(|_| "incorrect app PIN".to_string())
 }
 
 fn derive_key(password: &str, salt: &[u8]) -> Result<[u8; 32], String> {
@@ -89,6 +112,14 @@ mod tests {
         )
         .unwrap();
         assert_eq!(decrypted, "private note");
+    }
+
+    #[test]
+    fn app_pin_hash_verifies() {
+        let hash = hash_app_pin("1234").unwrap();
+        verify_app_pin("1234", &hash).unwrap();
+        assert!(verify_app_pin("9999", &hash).is_err());
+        assert!(hash_app_pin("12").is_err());
     }
 
     #[test]
