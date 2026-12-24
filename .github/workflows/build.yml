@@ -25,6 +25,8 @@ jobs:
     runs-on: ubuntu-latest
     env:
       ANDROID_HOME: /home/runner/Android/Sdk
+      ANDROID_SDK_ROOT: /home/runner/Android/Sdk
+      NDK_HOME: /home/runner/Android/Sdk/ndk/27.1.12297006
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
