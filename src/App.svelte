@@ -4,7 +4,11 @@
   import {
     createFolder,
     createNote,
+    disableAppLock as disableAppLockCommand,
+    enableAppLock as enableAppLockCommand,
     exportData,
+    getAppLockEnabled,
+    getSyncSettings,
     importData,
     listDeletedNotes,
     listFolders,
@@ -13,11 +17,14 @@
     setDeleted,
     setNoteTags,
     setPinned,
+    setSyncSettings,
+    syncNow as syncNowCommand,
+    unlockApp as unlockAppCommand,
     unlockNote,
     updateLockedNote,
     updateNote,
   } from "./lib/api";
-  import type { Folder, Note } from "./lib/types";
+  import type { Folder, Note, SyncSettings } from "./lib/types";
 
   type EditorMode = "write" | "preview";
   type Block = { kind: "text" | "check"; text: string; checked: boolean; index: number };
@@ -45,6 +52,18 @@
   let fileInput = $state<HTMLInputElement>();
   let status = $state("");
   let loading = $state(true);
+  let appLocked = $state(false);
+  let appLockEnabled = $state(false);
+  let settingsOpen = $state(false);
+  let syncUrl = $state("");
+  let syncUsername = $state("");
+  let syncPassword = $state("");
+  let appPin = $state("");
+  let syncing = $state(false);
+  let logoClicks = $state(0);
+  let sparkVisible = $state(false);
+  let logoTimer: ReturnType<typeof setTimeout> | undefined;
+  let sparkTimer: ReturnType<typeof setTimeout> | undefined;
 
   let selectedNote = $derived([...notes, ...trash].find((note) => note.id === selectedId) || null);
   let allTags = $derived(Array.from(new Set(notes.flatMap((note) => note.tags))).sort());
@@ -57,11 +76,157 @@
   let listTitle = $derived(showTrash ? "Trash" : tagFilter ? `#${tagFilter}` : folders.find((folder) => folder.id === folderFilter)?.name || "Notes");
 
   onMount(() => {
-    loadAll();
+    initialize();
   });
 
   function errorMessage(error: unknown) {
     return error instanceof Error ? error.message : String(error);
+  }
+
+  async function initialize() {
+    try {
+      appLockEnabled = await getAppLockEnabled();
+      if (appLockEnabled) {
+        appLocked = true;
+        loading = false;
+        return;
+      }
+      await loadAll();
+      await loadSyncSettings();
+    } catch (error) {
+      status = errorMessage(error);
+      loading = false;
+    }
+  }
+
+  async function loadSyncSettings() {
+    try {
+      const settings: SyncSettings = await getSyncSettings();
+      syncUrl = settings.url;
+      syncUsername = settings.username;
+      syncPassword = settings.password;
+    } catch (error) {
+      status = errorMessage(error);
+    }
+  }
+
+  function handleGlobalKey(event: KeyboardEvent) {
+    if (event.key === "Escape") {
+      settingsOpen = false;
+      return;
+    }
+    if (settingsOpen || appLocked) return;
+    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "n") {
+      event.preventDefault();
+      if (!appLocked) newNote();
+    }
+    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
+      event.preventDefault();
+      if (!appLocked) saveNote();
+    }
+  }
+
+  function handleAppUnlockKey(event: KeyboardEvent) {
+    if (event.key === "Enter") unlockApp();
+  }
+
+  function celebrateLogo() {
+    logoClicks += 1;
+    if (logoClicks >= 3) {
+      logoClicks = 0;
+      sparkVisible = true;
+      status = "You found the spark.";
+      if (sparkTimer) clearTimeout(sparkTimer);
+      sparkTimer = setTimeout(() => (sparkVisible = false), 2200);
+    }
+    if (logoTimer) clearTimeout(logoTimer);
+    logoTimer = setTimeout(() => (logoClicks = 0), 1200);
+  }
+
+  async function openSettings() {
+    settingsOpen = true;
+    await loadSyncSettings();
+  }
+
+  async function saveSyncSettings() {
+    if (!syncUrl.trim()) {
+      status = "Enter a WebDAV URL first";
+      return;
+    }
+    try {
+      await setSyncSettings({ url: syncUrl, username: syncUsername, password: syncPassword });
+      status = "Sync settings saved";
+    } catch (error) {
+      status = errorMessage(error);
+    }
+  }
+
+  async function runSync() {
+    if (syncing) return;
+    syncing = true;
+    status = "Syncing…";
+    try {
+      const report = await syncNowCommand();
+      await loadAll();
+      status = report.pulled ? "Sync complete; changes pulled" : "Sync complete";
+    } catch (error) {
+      status = errorMessage(error);
+    } finally {
+      syncing = false;
+    }
+  }
+
+  function lockApp() {
+    appLocked = true;
+    settingsOpen = false;
+    notes = [];
+    trash = [];
+    folders = [];
+    selectedId = null;
+    title = "";
+    body = "";
+    tags = [];
+    unlockedPassword = "";
+    unlockPassword = "";
+    appPin = "";
+    status = "";
+    sparkVisible = false;
+    if (sparkTimer) clearTimeout(sparkTimer);
+  }
+
+  async function unlockApp() {
+    if (!appPin) return;
+    try {
+      await unlockAppCommand(appPin);
+      appPin = "";
+      appLocked = false;
+      await loadAll();
+      await loadSyncSettings();
+    } catch (error) {
+      status = errorMessage(error);
+    }
+  }
+
+  async function enableAppLock() {
+    try {
+      await enableAppLockCommand(appPin);
+      appLockEnabled = true;
+      appPin = "";
+      status = "App lock enabled";
+    } catch (error) {
+      status = errorMessage(error);
+    }
+  }
+
+  async function disableAppLock() {
+    try {
+      await disableAppLockCommand(appPin);
+      appLockEnabled = false;
+      appPin = "";
+      status = "App lock disabled";
+    } catch (error) {
+      status = errorMessage(error);
+    }
   }
 
   async function loadAll() {
@@ -346,10 +511,24 @@
   }
 </script>
 
+<svelte:window onkeydown={handleGlobalKey} />
+
+{#if appLocked}
+  <main class="lock-screen">
+    <img class="pixel-logo" src="/logo.svg" alt="uncapped notes logo" />
+    <h1>uncapped notes</h1>
+    <p>Enter your app PIN to continue.</p>
+    <input type="password" bind:value={appPin} onkeydown={handleAppUnlockKey} placeholder="App PIN" aria-label="App PIN" />
+    <button class="save" onclick={unlockApp}>Unlock</button>
+    {#if status}<p class="lock-status">{status}</p>{/if}
+  </main>
+{:else}
 <main class="app-shell">
   <aside class="sidebar">
     <div class="brand">
-      <span class="brand-mark">u/</span>
+      <button class="brand-logo-button" onclick={celebrateLogo} aria-label="uncapped notes logo">
+        <img class="brand-mark" src="/logo.svg" alt="" />
+      </button>
       <div><strong>uncapped</strong><small>personal notes</small></div>
     </div>
 
@@ -386,6 +565,8 @@
     <div class="sidebar-footer">
       <button onclick={exportBackup}><Icon name="download" /> Export</button>
       <button onclick={() => fileInput?.click()}><Icon name="upload" /> Import</button>
+      <button onclick={openSettings}>Settings</button>
+      {#if appLockEnabled}<button onclick={lockApp}>Lock app</button>{/if}
     </div>
   </aside>
 
@@ -481,7 +662,7 @@
       </footer>
     {:else}
       <div class="editor-empty">
-        <div class="pixel-logo">u/</div>
+        <img class="pixel-logo" src="/logo.svg" alt="uncapped notes logo" />
         <h2>uncapped notes</h2>
         <p>Select a note or create a new one.</p>
         <button class="save" onclick={newNote}>New note</button>
@@ -489,6 +670,49 @@
     {/if}
   </section>
 </main>
+{/if}
 
 <input bind:this={fileInput} type="file" accept="application/json,.json" onchange={importBackup} hidden />
-{#if status && !selectedNote}<div class="toast">{status}</div>{/if}
+
+{#if settingsOpen && !appLocked}
+  <div class="settings-backdrop">
+    <div class="settings-panel" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+      <header class="settings-header">
+        <h2 id="settings-title">Settings</h2>
+        <button onclick={() => (settingsOpen = false)} aria-label="Close settings">×</button>
+      </header>
+      <label>WebDAV URL
+        <input bind:value={syncUrl} placeholder="https://dav.example.com/notes" />
+      </label>
+      <div class="settings-row">
+        <label>Username<input bind:value={syncUsername} autocomplete="username" /></label>
+        <label>Password<input type="password" bind:value={syncPassword} autocomplete="current-password" /></label>
+      </div>
+      <div class="settings-actions">
+        <button class="save" onclick={saveSyncSettings}>Save sync settings</button>
+        <button onclick={runSync} disabled={syncing}>{syncing ? "Syncing…" : "Sync now"}</button>
+      </div>
+      <hr />
+      <h3>App lock</h3>
+      {#if appLockEnabled}
+        <p>Lock now or disable with your current PIN.</p>
+        <div class="settings-actions">
+          <button onclick={lockApp}>Lock app now</button>
+          <input type="password" bind:value={appPin} placeholder="Current PIN" />
+          <button onclick={disableAppLock}>Disable</button>
+        </div>
+      {:else}
+        <input type="password" bind:value={appPin} placeholder="New PIN (4+ digits)" />
+        <button class="save" onclick={enableAppLock}>Enable app lock</button>
+      {/if}
+      <p class="muted">WebDAV credentials stay on this device. Note passwords are never stored.</p>
+      {#if status}<p class="settings-status">{status}</p>{/if}
+    </div>
+  </div>
+{/if}
+
+{#if sparkVisible}
+  <div class="toast spark-toast"><img src="/spark.svg" alt="" /> You found the spark.</div>
+{:else if status && !selectedNote && !appLocked}
+  <div class="toast">{status}</div>
+{/if}

@@ -1,0 +1,57 @@
+name: Build uncapped notes
+
+on:
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - run: npm ci
+      - run: npm run check
+      - run: npm run tauri build -- --bundles msi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: uncapped-windows
+          path: src-tauri/target/release/bundle/msi/*.msi
+
+  android:
+    runs-on: ubuntu-latest
+    env:
+      ANDROID_HOME: /home/runner/Android/Sdk
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Android SDK
+        run: |
+          mkdir -p "$ANDROID_HOME/cmdline-tools"
+          curl -L https://dl.google.com/android/repository/commandlinetools-linux-13114758_latest.zip -o /tmp/android-tools.zip
+          unzip -q /tmp/android-tools.zip -d "$ANDROID_HOME/cmdline-tools"
+          mv "$ANDROID_HOME/cmdline-tools/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest"
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platform-tools" "platforms;android-36" "build-tools;36.0.0" "ndk;27.1.12297006"
+      - run: npm ci
+      - run: npm run check
+      - run: rustup target add aarch64-linux-android
+      - run: npm run android:init
+      - run: npm run tauri -- android build --target aarch64 --apk --debug --ci
+      - uses: actions/upload-artifact@v4
+        with:
+          name: uncapped-android-debug
+          path: |
+            src-tauri/gen/android/**/*.apk
+            src-tauri/target/android/**/*.apk

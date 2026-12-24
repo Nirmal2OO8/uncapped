@@ -15,3 +15,13 @@ export interface Folder {
   name: string;
   parent_id: string | null;
 }
+
+export interface SyncSettings {
+  url: string;
+  username: string;
+  password: string;
+}
+
+export interface SyncReport {
+  pulled: boolean;
+}

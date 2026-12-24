@@ -8,7 +8,8 @@
     "build": "vite build",
     "preview": "vite preview",
     "check": "svelte-check --tsconfig ./tsconfig.json",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "android:init": "bash scripts/android-init.sh"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.8.0"
